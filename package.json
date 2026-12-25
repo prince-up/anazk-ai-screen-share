@@ -1,0 +1,11 @@
+{
+  "name": "beam-screen-share",
+  "version": "1.0.0",
+  "description": "One-click browser screen sharing over WebRTC, with a tiny signaling server.",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  }
+}
