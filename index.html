@@ -307,6 +307,18 @@
 })();
 </script>
 
+<!-- Supabase Realtime: cross-device signaling (anon key is public by design) -->
+<script src="./supabase.js"></script>
+<script>
+  try{
+    window.BEAM_SB = window.supabase.createClient(
+      "https://cnisrikrxwcnsjeuogwr.supabase.co",
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNuaXNyaWtyeHdjbnNqZXVvZ3dyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY3ODczOTMsImV4cCI6MjEwMjM2MzM5M30.UqJQIwxydzeywKd5sIiMrSfzWuWOzH1VvQOsdkxzvrk",
+      { realtime:{ params:{ eventsPerSecond: 24 } }, auth:{ persistSession:false } }
+    );
+  }catch(e){ window.BEAM_SB=null; }
+</script>
+
 <!-- App logic (screen sharing) -->
 <script>
 (function(){
@@ -329,40 +341,44 @@
   };
   var tag = function(txt){ el("connTag").textContent = txt; };
 
-  // ---- Signaling: WebSocket if configured, else BroadcastChannel (same browser) ----
+  // ---- Signaling ----
+  // WebSocket if a server is set; otherwise a "mesh": BroadcastChannel (same device, instant,
+  // offline) AND Supabase Realtime (across devices). Messages carry an id so duplicates from
+  // the two transports are ignored.
   function Signal(room){
-    this.room = room; this.handlers = [];
-    var self = this;
-    if (SIGNAL_URL){
-      this.mode = "ws";
-      var ws = new WebSocket(SIGNAL_URL);
-      this.ws = ws;
-      ws.addEventListener("open", function(){ ws.send(JSON.stringify({join:room, id:myId})); if(self.onopen) self.onopen(); });
-      ws.addEventListener("message", function(ev){
-        var m; try{ m = JSON.parse(ev.data); }catch(e){ return; }
-        if (m.from === myId) return;
-        if (m.to && m.to !== myId) return;
-        self.handlers.forEach(function(h){ h(m); });
-      });
-    } else {
-      this.mode = "bc";
-      var bc = new BroadcastChannel("beam:"+room);
-      this.bc = bc;
-      bc.onmessage = function(ev){
-        var m = ev.data;
-        if (!m || m.from === myId) return;
-        if (m.to && m.to !== myId) return;
-        self.handlers.forEach(function(h){ h(m); });
-      };
-      if (self.onopen) setTimeout(function(){ self.onopen(); }, 0);
+    this.room=room; this.handlers=[]; this.seen=[]; this.ctr=0; this.sbReady=false;
+    var self=this;
+    if(SIGNAL_URL){
+      this.mode="ws";
+      var ws=new WebSocket(SIGNAL_URL); this.ws=ws;
+      ws.addEventListener("open",function(){ ws.send(JSON.stringify({join:room,id:myId})); self._open(); });
+      ws.addEventListener("message",function(ev){ var m; try{m=JSON.parse(ev.data);}catch(e){return;} self._recv(m); });
+      return;
     }
+    this.mode="mesh";
+    try{ this.bc=new BroadcastChannel("beam:"+room); this.bc.onmessage=function(ev){ self._recv(ev.data); }; }catch(e){}
+    if(window.BEAM_SB){
+      try{
+        this.sb=window.BEAM_SB.channel("beam-"+room,{config:{broadcast:{self:false}}});
+        this.sb.on("broadcast",{event:"sig"},function(p){ self._recv(p.payload); });
+        this.sb.subscribe(function(status){ if(status==="SUBSCRIBED"){ self.sbReady=true; self._open(); } });
+      }catch(e){}
+    }
+    setTimeout(function(){ self._open(); },0);
   }
-  Signal.prototype.send = function(msg){
-    msg.from = myId; msg.room = this.room;
-    if (this.mode === "ws"){ if (this.ws.readyState === 1) this.ws.send(JSON.stringify(msg)); }
-    else { this.bc.postMessage(msg); }
+  Signal.prototype._open=function(){ if(this.onopen) this.onopen(); };
+  Signal.prototype._recv=function(m){
+    if(!m||m.from===myId) return; if(m.to&&m.to!==myId) return;
+    if(m._id){ if(this.seen.indexOf(m._id)>=0) return; this.seen.push(m._id); if(this.seen.length>500) this.seen.shift(); }
+    this.handlers.forEach(function(h){ h(m); });
   };
-  Signal.prototype.on = function(h){ this.handlers.push(h); };
+  Signal.prototype.send=function(msg){
+    msg.from=myId; msg.room=this.room; msg._id=myId+":"+(this.ctr++);
+    if(this.mode==="ws"){ if(this.ws&&this.ws.readyState===1) this.ws.send(JSON.stringify(msg)); return; }
+    try{ if(this.bc) this.bc.postMessage(msg); }catch(e){}
+    try{ if(this.sb&&this.sbReady) this.sb.send({type:"broadcast",event:"sig",payload:msg}); }catch(e){}
+  };
+  Signal.prototype.on=function(h){ this.handlers.push(h); };
 
   function newCode(){
     var a = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", s = "";
